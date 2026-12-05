@@ -3,9 +3,10 @@
 #   docker compose -p voidmails-production --env-file production.env ...
 #   docker compose -p voidmails-staging    --env-file staging.env    ...
 #
-# The production env file enables the "edge" (Caddy) and "mail" profiles. Caddy is the only
-# container that publishes 80/443 and reaches the services of both environments through the shared
-# external network "voidmails-edge", using the aliases <ENV_NAME>-<service>.
+# The production env file enables the "edge" (Traefik) and "mail" profiles. Traefik is the only
+# container that publishes 80/443. It finds the services of both environments on the shared
+# external network "voidmails-edge" through their traefik.* labels, and reads Docker only through
+# a read-only socket proxy. Hostnames come from SITE_DOMAIN in the env file.
 #
 # Image tags come from <SERVICE>_TAG in the env file and are written by deploy.sh.
 # Every service needs a healthcheck: deploy.sh waits for it before declaring a deploy successful.
@@ -21,28 +22,67 @@ x-service: &service
       max-file: "3"
 
 services:
-  caddy:
+  traefik:
     <<: *service
-    image: caddy:2-alpine
+    image: traefik:v3
     profiles: [edge]
+    depends_on: [socket-proxy]
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http3=true
+      - --entrypoints.websecure.http.tls.certresolver=letsencrypt
+      - --entrypoints.websecure.http.middlewares=compress@file
+      - --entrypoints.ping.address=:8082
+      - --ping.entrypoint=ping
+      - --providers.docker.endpoint=tcp://socket-proxy:2375
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=voidmails-edge
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?set ACME_EMAIL in the env file}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --log.level=WARN
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
     environment:
       BASE_DOMAIN: ${BASE_DOMAIN:?set BASE_DOMAIN in the env file}
-      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in the env file}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      # Directory mount: edits are picked up live (copying a file replaces it, a file mount would not see that).
+      - ./traefik:/etc/traefik/dynamic:ro
+      - traefik_acme:/letsencrypt
     healthcheck:
-      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2019/config/"]
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8082/ping"]
       interval: 30s
       timeout: 5s
       retries: 3
     networks:
       - edge
+      - socket
+
+  # Traefik reads the container list from here instead of the Docker socket, which would be root
+  # on the server. Only CONTAINERS (plus the defaults EVENTS, PING, VERSION) is allowed, read-only.
+  socket-proxy:
+    <<: *service
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    profiles: [edge]
+    environment:
+      CONTAINERS: 1
+      DISABLE_IPV6: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - socket
 
   frontend:
     <<: *service
@@ -57,6 +97,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.${ENV_NAME}-frontend.rule=Host(`app.${SITE_DOMAIN:?set SITE_DOMAIN in the env file}`)
+      - traefik.http.routers.${ENV_NAME}-frontend.entrypoints=websecure
+      - traefik.http.routers.${ENV_NAME}-frontend.middlewares=env-${ENV_NAME}@file
+      - traefik.http.services.${ENV_NAME}-frontend.loadbalancer.server.port=8080
     healthcheck:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 15s
@@ -64,13 +110,17 @@ services:
       retries: 3
       start_period: 10s
     networks:
-      edge:
-        aliases:
-          - ${ENV_NAME:?set ENV_NAME in the env file}-frontend
+      - edge
 
   landing:
     <<: *service
     image: ghcr.io/voidmails/landing:${LANDING_TAG:-latest}
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.${ENV_NAME}-landing.rule=Host(`${SITE_DOMAIN}`)
+      - traefik.http.routers.${ENV_NAME}-landing.entrypoints=websecure
+      - traefik.http.routers.${ENV_NAME}-landing.middlewares=env-${ENV_NAME}@file
+      - traefik.http.services.${ENV_NAME}-landing.loadbalancer.server.port=8080
     healthcheck:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 15s
@@ -78,9 +128,7 @@ services:
       retries: 3
       start_period: 10s
     networks:
-      edge:
-        aliases:
-          - ${ENV_NAME}-landing
+      - edge
 
   backend:
     <<: *service
@@ -94,6 +142,12 @@ services:
       - path: ./env/${ENV_NAME}/backend.env
         format: raw
         required: false
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.${ENV_NAME}-backend.rule=Host(`api.${SITE_DOMAIN}`)
+      - traefik.http.routers.${ENV_NAME}-backend.entrypoints=websecure
+      - traefik.http.routers.${ENV_NAME}-backend.middlewares=env-${ENV_NAME}@file
+      - traefik.http.services.${ENV_NAME}-backend.loadbalancer.server.port=3000
     healthcheck:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/health"]
       interval: 15s
@@ -101,12 +155,12 @@ services:
       retries: 3
       start_period: 20s
     networks:
-      edge:
-        aliases:
-          - ${ENV_NAME}-backend
+      - edge
 
   # Image built by the mailserver repo (a thin layer on docker-mailserver). Production only:
   # port 25 can only be bound once per IP. Mail data and config live in ./mail on the server.
+  # TLS: Traefik obtains mail.<BASE_DOMAIN> (traefik/dynamic.yml); docker-mailserver reads it
+  # from Traefik's acme.json and picks up renewals by itself.
   mailserver:
     <<: *service
     image: ghcr.io/voidmails/mailserver:${MAILSERVER_TAG:-latest}
@@ -118,9 +172,8 @@ services:
       - "587:587"
       - "993:993"
     environment:
-      SSL_TYPE: manual
-      SSL_CERT_PATH: /caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/mail.${BASE_DOMAIN}/mail.${BASE_DOMAIN}.crt
-      SSL_KEY_PATH: /caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/mail.${BASE_DOMAIN}/mail.${BASE_DOMAIN}.key
+      SSL_TYPE: letsencrypt
+      SSL_DOMAIN: mail.${BASE_DOMAIN}
     env_file:
       - path: ./env/${ENV_NAME}/mailserver.env
         format: raw
@@ -130,7 +183,7 @@ services:
       - ./mail/state:/var/mail-state
       - ./mail/logs:/var/log/mail
       - ./mail/config:/tmp/docker-mailserver
-      - caddy_data:/caddy:ro
+      - traefik_acme:/etc/letsencrypt:ro
       - /etc/localtime:/etc/localtime:ro
     stop_grace_period: 1m
     healthcheck:
@@ -146,7 +199,8 @@ networks:
   edge:
     name: voidmails-edge
     external: true
+  socket:
+    internal: true
 
 volumes:
-  caddy_data:
-  caddy_config:
+  traefik_acme:

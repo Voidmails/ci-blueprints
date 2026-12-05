@@ -61,7 +61,7 @@ trap 'rm -rf "$tmp"' EXIT
 exec 9>"$BASE_DIR/.deploy-$env_name.lock"
 flock -w 600 9 || die "timed out waiting for another deploy to $env_name"
 
-if ! "${compose[@]}" config --services | grep -qxF "$service"; then
+if ! grep -qxF "$service" <<<"$("${compose[@]}" config --services)"; then
   die "service '$service' is not defined or not enabled (COMPOSE_PROFILES) in $env_name"
 fi
 

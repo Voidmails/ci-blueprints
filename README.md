@@ -2,7 +2,7 @@
 
 Reusable GitHub Actions pipelines for the Voidmails services. Each service repo keeps one short
 `ci.yml` that calls these blueprints with `@v1`. Images go to GHCR. Deploys go over SSH to one
-Hetzner server running Docker Compose behind Caddy.
+Hetzner server running Docker Compose behind Traefik.
 
 ```
 pull request ──► CI (lint/test/build) ──► ci-ok             dev and main require "ci-ok"
@@ -23,10 +23,12 @@ each built and deployed only when its folder changed).
 | `.github/workflows/docker-publish.yml` | Build with buildx + GHA cache, push to GHCR |
 | `.github/workflows/deploy.yml` | SSH deploy of one service to one environment |
 | `.github/workflows/test-templates.yml` | Self-test of this repo |
-| `servers/` | `docker-compose.yml`, `Caddyfile`, `deploy.sh`, env templates, [`SETUP.md`](servers/SETUP.md) |
+| `servers/` | `docker-compose.yml` (services + Traefik labels), `traefik/dynamic.yml`, `deploy.sh`, env templates, [`SETUP.md`](servers/SETUP.md) |
 | `examples/consumers/*/ci.yml` | Ready-to-copy workflows: `app-monorepo` (backend + frontend in one repo), `backend`, `frontend`, `landing`, `mailserver` |
 | `examples/node-backend`, `static-web`, `flutter-web` | Tiny sample projects; their `Dockerfile`s are the templates for the real repos |
 | `examples/deploy-test/` | End-to-end test of `deploy.sh`, including rollback and SOPS config |
+| `examples/edge-test/` | End-to-end test of Traefik routing with both environments |
+| `servers/check-server.sh` | Read-only check of a server against `SETUP.md` (PASS / WARN / FAIL) |
 | `examples/sops/.sops.yaml` | Template for the service repos: who can decrypt `deploy/*/secrets.yaml` |
 | [`docs/secrets.md`](docs/secrets.md) | Developer guide: install sops/age, edit config and secrets, add/remove developers |
 
@@ -114,7 +116,7 @@ the server, `flock` also serializes deploys of different services to the same en
 ## Add a new service in 3 steps
 
 Conventions: service name = image name = compose service. Its tag variable is `<SERVICE>_TAG`
-(uppercase, `-` becomes `_`). Its upstream for Caddy is `<env>-<service>`.
+(uppercase, `-` becomes `_`). Its Traefik router and service are named `<env>-<service>`.
 
 1. **In the new repo**: add a `Dockerfile` with a health endpoint (start from one in
    `examples/`). Copy the closest `examples/consumers/*/ci.yml` to `.github/workflows/ci.yml` and
@@ -122,12 +124,13 @@ Conventions: service name = image name = compose service. Its tag variable is `<
    four deploy secrets (see [Required secrets](#required-secrets)). If the service needs runtime
    config, add `.sops.yaml` and `deploy/<env>/` ([docs/secrets.md](docs/secrets.md#one-time-bootstrap)).
 2. **In this repo**: copy an existing service block in `servers/docker-compose.yml`. Change the
-   image (`ghcr.io/voidmails/<service>:${<SERVICE>_TAG:-latest}`), the healthcheck, and the alias
-   (`${ENV_NAME}-<service>`). If it is public, add a block to `servers/Caddyfile`. Open a PR;
-   `test-templates` validates both files.
-3. **On the server**: copy the updated `docker-compose.yml` / `Caddyfile` to `/opt/voidmails`. If
-   the Caddyfile changed, restart Caddy ([SETUP.md §7](servers/SETUP.md#7-app-directory-config-and-network)).
-   Push to `main` in the new repo, and it deploys.
+   image (`ghcr.io/voidmails/<service>:${<SERVICE>_TAG:-latest}`), the healthcheck, and the
+   `traefik.*` labels: replace the service name in the router/service names, set the hostname in
+   `Host(...)` (built from `SITE_DOMAIN`, so it works in both environments) and the container
+   port. A service without a public URL gets no labels. Open a PR; `test-templates` validates it.
+3. **On the server**: copy the updated `docker-compose.yml` to `/opt/voidmails` and create the DNS
+   record. Traefik picks up the labels when the service is first deployed; nothing to restart.
+   Merge into `dev` in the new repo, and it deploys to staging.
 
 No new pipeline is needed. If a new stack (say Go) needs its own CI, that is one new
 `<stack>-ci.yml` here, released as a minor version.
@@ -262,7 +265,10 @@ used after the first deploy, so a rollback never needs to touch it.
 `test-templates.yml` runs on every PR and on `main`:
 
 - **lint**: `actionlint` (workflows and consumer examples), `yamllint --strict`, `shellcheck`,
-  `docker compose config` for both environments, `caddy validate`.
+  `docker compose config` for both environments.
+- **Traefik end-to-end** (`examples/edge-test/run-tests.sh`): Traefik, the socket proxy and the
+  sample apps for both environments; routing, redirects, staging headers, `config.json`, and that the
+  socket proxy is read-only.
 - **node-ci** against `examples/node-backend` and `examples/static-web`; **flutter-ci** against
   `examples/flutter-web`.
 - **docker-publish** (`push: false`) for all three sample Dockerfiles.
