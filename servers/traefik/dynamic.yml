@@ -1,0 +1,41 @@
+# Traefik dynamic config, shared by both environments. Reloaded automatically when it changes.
+# Per-service routing (hostnames, ports) lives in the traefik.* labels in docker-compose.yml.
+# {{ env "BASE_DOMAIN" }} is filled in from the Traefik container's environment (production.env).
+http:
+  middlewares:
+    compress:
+      compress: {}
+
+    # Attached by every service's router as env-<ENV_NAME>.
+    env-production:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: strict-origin-when-cross-origin
+    env-staging:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: strict-origin-when-cross-origin
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow"
+    # Optional: keep staging private. Generate a line with: htpasswd -nB team
+    #   basicAuth:
+    #     users: ["team:$2y$05$..."]
+
+    www-to-apex:
+      redirectRegex:
+        regex: "^https?://www\\.(.+)"
+        replacement: "https://${1}"
+        permanent: true
+
+  routers:
+    www:
+      rule: Host(`www.{{ env "BASE_DOMAIN" }}`)
+      entryPoints: [websecure]
+      middlewares: [www-to-apex]
+      service: noop@internal
+
+    # Only here so Traefik obtains and renews the certificate the mailserver uses.
+    mail-certificate:
+      rule: Host(`mail.{{ env "BASE_DOMAIN" }}`)
+      entryPoints: [websecure]
+      service: noop@internal

@@ -1,7 +1,10 @@
 # Server setup (single Hetzner server)
 
-One Linux server runs both environments with Docker Compose behind Caddy. CI reaches it over SSH
+One Linux server runs both environments with Docker Compose behind Traefik. CI reaches it over SSH
 as the `deploy` user, whose key can only run `deploy.sh`.
+
+`check-server.sh` checks a server against this guide without changing anything: copy it over and
+run `bash /tmp/check-server.sh` as root.
 
 Placeholders used below: `HOST` (server IP or DNS name), `example.com` (your domain),
 `you` (your personal admin user). Never commit real values.
@@ -11,7 +14,7 @@ Placeholders used below: `HOST` (server IP or DNS name), `example.com` (your dom
 ```
 /opt/voidmails/                     owner deploy:deploy
 ├── docker-compose.yml              from servers/
-├── Caddyfile                       from servers/
+├── traefik/dynamic.yml             from servers/traefik/ (middlewares, www redirect; live-reloaded)
 ├── deploy.sh                       from servers/ (chmod 750)
 ├── production.env                  from production.env.example (tags, domain; no secrets)
 ├── staging.env                     from staging.env.example
@@ -33,7 +36,9 @@ the SOPS-encrypted `deploy/<env>/secrets.yaml`) and are rewritten on every deplo
 the repo, never on the server. [docs/secrets.md](../docs/secrets.md) is the developer guide.
 
 Each environment is a separate compose project: `voidmails-production` and `voidmails-staging`.
-Caddy runs in the production project and proxies to both through the external network `voidmails-edge`.
+Traefik runs in the production project and routes to both through the external network
+`voidmails-edge`, using the `traefik.*` labels of each service. It reads Docker through a
+read-only socket proxy, never the Docker socket itself.
 
 ## 1. Create the server
 
@@ -135,20 +140,22 @@ so update them on purpose (`sudo apt upgrade`), ideally right after a snapshot.
 From your laptop, in a checkout of `ci-blueprints`:
 
 ```bash
-scp servers/docker-compose.yml servers/Caddyfile servers/deploy.sh servers/*.env.example you@HOST:/tmp/
+scp -r servers/docker-compose.yml servers/traefik servers/deploy.sh servers/*.env.example you@HOST:/tmp/
 ```
 
 On the server:
 
 ```bash
 sudo install -d -o deploy -g deploy -m 750 /opt/voidmails
-sudo install -o deploy -g deploy -m 640 /tmp/docker-compose.yml /tmp/Caddyfile /tmp/production.env.example /tmp/staging.env.example /opt/voidmails/
+sudo install -o deploy -g deploy -m 640 /tmp/docker-compose.yml /tmp/production.env.example /tmp/staging.env.example /opt/voidmails/
+sudo install -d -o deploy -g deploy -m 750 /opt/voidmails/traefik
+sudo install -o deploy -g deploy -m 640 /tmp/traefik/dynamic.yml /opt/voidmails/traefik/
 sudo install -o deploy -g deploy -m 750 /tmp/deploy.sh /opt/voidmails/
 
 sudo -iu deploy
 cd /opt/voidmails
-cp production.env.example production.env   # set BASE_DOMAIN and ACME_EMAIL
-cp staging.env.example staging.env
+cp production.env.example production.env   # set BASE_DOMAIN, ACME_EMAIL, SITE_DOMAIN
+cp staging.env.example staging.env         # set BASE_DOMAIN, ACME_EMAIL, SITE_DOMAIN=staging.<domain>
 docker network create voidmails-edge
 ```
 
@@ -156,12 +163,14 @@ docker network create voidmails-edge
 
 To update the server files later, copy the changed files the same way. Then:
 
-- After a `Caddyfile` change: `docker compose -p voidmails-production --env-file production.env restart caddy`
+- After a `traefik/dynamic.yml` change: nothing, Traefik reloads it within seconds.
+- After a change to Traefik's own entry in `docker-compose.yml`:
+  `docker compose -p voidmails-production --env-file production.env up -d traefik socket-proxy`
 - After a change to a service's compose entry: it is applied on that service's next deploy. To apply
   it now, run `./deploy.sh <service> <current-tag> <env>`.
 
-The only values that are still set on the server are in `<env>.env`: `BASE_DOMAIN`, `ACME_EMAIL`
-and the profiles. The `*_TAG` lines are written by `deploy.sh`. Application settings and secrets
+The only values that are still set on the server are in `<env>.env`: `BASE_DOMAIN`, `ACME_EMAIL`,
+`SITE_DOMAIN` and the profiles. The `*_TAG` lines are written by `deploy.sh`. Application settings and secrets
 come from the service repos (section 8b).
 
 ## 8. Registry login and deploy key
@@ -263,12 +272,45 @@ age-keygen -y ~/.config/sops/age/keys.txt     # prints the PUBLIC key: age1...
 ```bash
 sudo -iu deploy
 cd /opt/voidmails
-docker compose -p voidmails-production --env-file production.env up -d caddy
+docker compose -p voidmails-production --env-file production.env up -d traefik socket-proxy
 ```
 
 Each service starts on the first push to `main` of its repo, because `deploy.sh` only brings up the
 service it deploys. DNS records (A/AAAA) for `example.com`, `www`, `app`, `api`, `mail`, `staging`,
-`app.staging` and `api.staging` must point at the server before Caddy can obtain certificates.
+`app.staging` and `api.staging` must point at the server before Traefik can obtain certificates.
+
+## Moving an existing server from Caddy to Traefik
+
+Only needed on a server that was set up with Caddy (before ci-blueprints switched to Traefik). It takes a few
+seconds of downtime while the proxy is swapped.
+
+From your laptop, in an up-to-date `ci-blueprints` checkout:
+
+```bash
+scp -r servers/docker-compose.yml servers/traefik you@HOST:/tmp/
+```
+
+On the server, as root:
+
+```bash
+cd /opt/voidmails
+install -o deploy -g deploy -m 640 /tmp/docker-compose.yml /opt/voidmails/
+install -d -o deploy -g deploy -m 750 /opt/voidmails/traefik
+install -o deploy -g deploy -m 640 /tmp/traefik/dynamic.yml /opt/voidmails/traefik/
+grep -q '^SITE_DOMAIN=' production.env || echo "SITE_DOMAIN=$(sed -n 's/^BASE_DOMAIN=//p' production.env)" >> production.env
+grep -q '^SITE_DOMAIN=' staging.env || echo "SITE_DOMAIN=staging.$(sed -n 's/^BASE_DOMAIN=//p' staging.env)" >> staging.env
+runuser -u deploy -- docker compose -p voidmails-production --env-file production.env up -d --remove-orphans traefik socket-proxy
+```
+
+`--remove-orphans` stops and removes the old Caddy container. Services that are already running
+get their routes once they are redeployed (their labels are new), or right away with:
+
+```bash
+runuser -u deploy -- docker compose -p voidmails-production --env-file production.env up -d --no-deps backend frontend landing
+```
+
+and the same with `-p voidmails-staging --env-file staging.env`. Only bring up services that have
+been deployed before. Afterwards, `rm Caddyfile` and `docker volume rm voidmails-production_caddy_data voidmails-production_caddy_config`.
 
 ## 10. Backups and snapshots
 
@@ -276,7 +318,7 @@ service it deploys. DNS records (A/AAAA) for `example.com`, `www`, `app`, `api`,
 - **Snapshot** before risky changes (OS release upgrade, Docker major update, compose restructuring).
 - Neither one is off-site. Back up off-site (e.g. `restic` to a Hetzner Storage Box) and test a restore:
   `/opt/voidmails/*.env`, `/opt/voidmails/mail/`, and the database once the
-  backend has one. The `caddy_data` volume is worth keeping too (it avoids Let's Encrypt rate limits).
+  backend has one. The `traefik_acme` volume is worth keeping too (it avoids Let's Encrypt rate limits).
 - Images do not need backups: they are in GHCR. App config and secrets do not need them either:
   they are in the service repos and are rewritten on the next deploy. The server's age key is in
   your password manager (section 8b).
@@ -306,12 +348,12 @@ blueprints. It runs in production only.
     record it prints at `mail._domainkey.example.com`
   - `TXT _dmarc.example.com "v=DMARC1; p=none; rua=mailto:dmarc@example.com"`. Move to
     `p=quarantine`/`reject` once the reports look clean.
-- **TLS**: Caddy obtains the certificate for `mail.example.com` (its Caddyfile block exists for
-  that reason). The mailserver reads it read-only from the `caddy_data` volume. After the first
-  renewal, check that the mailserver picked it up; restart the container if it did not.
+- **TLS**: Traefik obtains the certificate for `mail.example.com` (the `mail-certificate` router
+  in `traefik/dynamic.yml` exists for that reason). The mailserver reads it read-only from
+  Traefik's `acme.json` (`SSL_TYPE=letsencrypt`) and picks up renewals by itself.
 - **Consider a separate server for mail.** Mail IP reputation is fragile, and you don't want a web
   incident or a blocklisting to affect the other. Mailbox data needs stricter backups. ClamAV and
   Rspamd need several GB of RAM. Mail ports and maintenance windows also differ. Moving it later
   costs no pipeline changes: point the mailserver repo's environment secrets (`DEPLOY_HOST`, ...)
   at the new server and give that server its own `/opt/voidmails` with only the mailserver
-  (and Caddy, or certbot, for its certificate).
+  (and Traefik, or certbot, for its certificate).
