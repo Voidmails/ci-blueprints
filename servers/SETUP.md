@@ -213,7 +213,7 @@ Put these four values in the `staging` and `production` GitHub Environments of e
 Then store the private key in your password manager and delete it from the laptop. Test it:
 
 ```bash
-ssh -i voidmails_deploy deploy@HOST /opt/voidmails/deploy.sh backend latest staging
+ssh -i voidmails_deploy deploy@HOST /opt/voidmails/deploy.sh backend 0.0.0 staging
 ```
 
 Until the backend image exists in GHCR, this fails with `could not pull`. That error still proves

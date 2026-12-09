@@ -7,7 +7,8 @@
 # container that publishes 80/443 and reaches the services of both environments through the shared
 # external network "voidmails-edge", using the aliases <ENV_NAME>-<service>.
 #
-# Image tags come from <SERVICE>_TAG in the env file and are written by deploy.sh.
+# Image tags come from <SERVICE>_TAG in the env file and are written by deploy.sh: a version
+# (1.2.0) in production, a commit SHA in staging. "unset" only means "not deployed yet".
 # Every service needs a healthcheck: deploy.sh waits for it before declaring a deploy successful.
 
 x-service: &service
@@ -46,7 +47,7 @@ services:
 
   frontend:
     <<: *service
-    image: ghcr.io/voidmails/frontend:${FRONTEND_TAG:-latest}
+    image: ghcr.io/voidmails/frontend:${FRONTEND_TAG:-unset}
     # Public runtime config served as /config.json, so one image works in every environment.
     # deploy.sh writes it from the frontend repo's deploy/<env>/values.yaml (--config=json).
     # Browsers can read it: never put secrets in it. A missing file fails the deploy loudly.
@@ -70,7 +71,7 @@ services:
 
   landing:
     <<: *service
-    image: ghcr.io/voidmails/landing:${LANDING_TAG:-latest}
+    image: ghcr.io/voidmails/landing:${LANDING_TAG:-unset}
     healthcheck:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 15s
@@ -84,7 +85,7 @@ services:
 
   backend:
     <<: *service
-    image: ghcr.io/voidmails/backend:${BACKEND_TAG:-latest}
+    image: ghcr.io/voidmails/backend:${BACKEND_TAG:-unset}
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -109,7 +110,7 @@ services:
   # port 25 can only be bound once per IP. Mail data and config live in ./mail on the server.
   mailserver:
     <<: *service
-    image: ghcr.io/voidmails/mailserver:${MAILSERVER_TAG:-latest}
+    image: ghcr.io/voidmails/mailserver:${MAILSERVER_TAG:-unset}
     profiles: [mail]
     hostname: mail.${BASE_DOMAIN}
     ports:
