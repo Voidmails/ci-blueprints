@@ -38,18 +38,24 @@ cd "$work"
 "${prod[@]}" up -d --wait traefik socket-proxy backend >/dev/null 2>&1 || fail "production edge did not become healthy"
 "${stag[@]}" up -d --wait backend landing frontend >/dev/null 2>&1 || fail "staging services did not become healthy"
 
-ok=""
-for _ in $(seq 30); do
-  ok="$(get api.staging.example.com https://api.staging.example.com/health || true)"
-  [[ "$ok" == *'"ok"'* ]] && break
-  sleep 1
-done
-[[ "$ok" == *'"ok"'* ]] || fail "staging api not routed: '$ok'"
-[[ "$(get api.example.com https://api.example.com/health)" == *'"ok"'* ]] || fail "production api not routed"
+# Traefik adds each new container's route within a few seconds, not all at once: wait per route.
+routed() {
+  local host="$1" url="$2" want="$3" out=""
+  for _ in $(seq 30); do
+    out="$(get "$host" -w ' [HTTP %{http_code}]' "$url" || true)"
+    [[ "$out" == *"$want"* ]] && return 0
+    sleep 1
+  done
+  echo "last response from $url: ${out:0:300}" >&2
+  return 1
+}
+
+routed api.staging.example.com https://api.staging.example.com/health '"ok"' || fail "staging api not routed"
+routed api.example.com https://api.example.com/health '"ok"' || fail "production api not routed"
 pass "api.<site> routes to the backend of each environment"
 
-grep -q '<title>' <<<"$(get staging.example.com https://staging.example.com/)" || fail "staging landing not routed"
-[[ "$(get app.staging.example.com https://app.staging.example.com/config.json)" == '{"environment":"staging"}' ]] ||
+routed staging.example.com https://staging.example.com/ '<title>' || fail "staging landing not routed"
+routed app.staging.example.com https://app.staging.example.com/config.json '{"environment":"staging"}' ||
   fail "frontend config.json not served"
 pass "landing and frontend (config.json) are routed"
 
