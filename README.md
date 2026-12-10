@@ -1,15 +1,20 @@
 # ci-blueprints
 
 Reusable GitHub Actions pipelines for the Voidmails services. Each service repo keeps one short
-`ci.yml` that calls these blueprints with `@v1`. Images go to GHCR. Deploys go over SSH to one
+`ci.yml` that calls these blueprints with `@v2`. Images go to GHCR. Deploys go over SSH to one
 Hetzner server running Docker Compose behind Caddy.
 
 ```
-pull request ──► CI (lint/test/build) ──► ci-ok             dev and main require "ci-ok"
-push to dev  ──► docker-publish ──► deploy staging
-push to main ──► docker-publish ──► deploy production       waits for a reviewer's approval
-                 ghcr.io/voidmails/<service>:<sha>          healthcheck or automatic rollback
+pull request    ──► CI (lint/test/build) ──► ci-ok          dev and main require "ci-ok"
+push to dev     ──► docker-publish ──► deploy staging       ghcr.io/voidmails/<service>:<sha>
+tag v1.2.0      ──► docker-publish ──► deploy production    ghcr.io/voidmails/<service>:1.2.0
+(on main)                                                   waits for a reviewer's approval
+                                                            healthcheck or automatic rollback
 ```
+
+There is no `latest` tag. Every deploy and every rollback names an exact, immutable tag.
+Breaking change from `v1` (which deployed production on every push to `main` and pushed
+`latest`); see [Versioning](#versioning).
 
 A repo can hold one service or several (`examples/consumers/app-monorepo`: backend + frontend,
 each built and deployed only when its folder changed).
@@ -68,10 +73,17 @@ Needs `permissions: contents: read, packages: write` on the calling job. It logs
 | `build-args` | | newline-separated `KEY=VALUE`, no secrets |
 | `platforms` | `linux/amd64` | |
 | `push` | `true` | `false` only verifies the build |
+| `release-branch` | `main` | a release tag must point to a commit on this branch |
 | `timeout-minutes` | `30` | |
 
-Tags: `<full commit sha>` always, plus `latest` on the default branch.
-Outputs: `image`, `image-tag` (the SHA), `digest`.
+Tags: `<full commit sha>` always. On a git tag `vX.Y.Z` also `X.Y.Z` (same digest). Never `latest`.
+
+On a release tag the build fails before pushing if the tag is not a plain `vMAJOR.MINOR.PATCH`,
+if the tagged commit is not on `release-branch`, or if `package.json` / `pubspec.yaml` in
+`context` carry a different version (for `pubspec.yaml` the part before `+`).
+
+Outputs: `image`, `image-tag` (`X.Y.Z` on a release tag, otherwise the SHA), `version` (`X.Y.Z`
+or empty), `digest`.
 
 ### `deploy.yml`
 
@@ -122,12 +134,13 @@ Conventions: service name = image name = compose service. Its tag variable is `<
    four deploy secrets (see [Required secrets](#required-secrets)). If the service needs runtime
    config, add `.sops.yaml` and `deploy/<env>/` ([docs/secrets.md](docs/secrets.md#one-time-bootstrap)).
 2. **In this repo**: copy an existing service block in `servers/docker-compose.yml`. Change the
-   image (`ghcr.io/voidmails/<service>:${<SERVICE>_TAG:-latest}`), the healthcheck, and the alias
+   image (`ghcr.io/voidmails/<service>:${<SERVICE>_TAG:-unset}`), the healthcheck, and the alias
    (`${ENV_NAME}-<service>`). If it is public, add a block to `servers/Caddyfile`. Open a PR;
    `test-templates` validates both files.
 3. **On the server**: copy the updated `docker-compose.yml` / `Caddyfile` to `/opt/voidmails`. If
    the Caddyfile changed, restart Caddy ([SETUP.md §7](servers/SETUP.md#7-app-directory-config-and-network)).
-   Push to `main` in the new repo, and it deploys.
+   Push to `dev` in the new repo to deploy staging; tag a release `vX.Y.Z` on `main` to deploy
+   production.
 
 No new pipeline is needed. If a new stack (say Go) needs its own CI, that is one new
 `<stack>-ci.yml` here, released as a minor version.
@@ -135,12 +148,12 @@ No new pipeline is needed. If a new stack (say Go) needs its own CI, that is one
 ## Versioning
 
 - Releases are semver tags: `v1.0.0`, `v1.1.0`, ...
-- Consumers pin the major tag `@v1`. **`v1` is moved only for non-breaking changes** (new optional
+- Consumers pin the major tag `@v2`. **`v2` is moved only for non-breaking changes** (new optional
   input, bug fix, action bumps):
 
   ```bash
-  git tag -a v1.2.0 -m "v1.2.0" && git push origin v1.2.0
-  git tag -fa v1 -m "v1 -> v1.2.0" && git push -f origin v1
+  git tag -a v2.1.0 -m "v2.1.0" && git push origin v2.1.0
+  git tag -fa v2 -m "v2 -> v2.1.0" && git push -f origin v2
   ```
 
 - **Breaking** changes get `v2.0.0` and a new `v2` tag, and consumers migrate one by one. Breaking
@@ -148,7 +161,7 @@ No new pipeline is needed. If a new stack (say Go) needs its own CI, that is one
   default in a way that changes behavior; changing the image tag scheme; changing what `deploy.sh`
   expects on the server.
 - Dependabot opens weekly grouped PRs for the actions used here. Merge them, then release a patch
-  version and move `v1`.
+  version and move `v2`.
 
 ## Required GitHub settings
 
@@ -237,10 +250,11 @@ creating a key, editing secrets, and adding or removing developers.
 previous tag and the previous config, and restarts the service. The job then fails, so the bad
 deploy is visible.
 
-**Manual: redeploy an older tag.** Pick the commit SHA you want back.
+**Manual: redeploy an older tag.** Pick the version (production) or commit SHA (staging) you want
+back.
 
-- **From GitHub** (preferred): Actions → `ci` → open the run of that commit (on `dev` for
-  staging, on `main` for production) → *Re-run jobs* → pick the deploy job (`deploy`, or
+- **From GitHub** (preferred): Actions → `ci` → open the run of that version tag (production) or
+  of that commit on `dev` (staging) → *Re-run jobs* → pick the deploy job (`deploy`, or
   `backend-deploy` / `frontend-deploy` in the monorepo). A re-run reuses that run's `image-tag` and that commit's
   `deploy/<env>/` config, and production still asks for approval.
 - **On the server** (if GitHub is unavailable). This only switches the image; the config stays as
@@ -251,11 +265,11 @@ deploy is visible.
   sudo -iu deploy
   cd /opt/voidmails
   column -t deploy-history.log | tail -20     # previous tags with their result
-  ./deploy.sh backend <older-sha> production
+  ./deploy.sh backend 1.1.0 production       # a version tag; on staging a commit SHA
   ```
 
-Then revert the bad commit on `main`; otherwise the next push deploys it again. `latest` is not
-used after the first deploy, so a rollback never needs to touch it.
+Then fix forward with a patch release (`v1.2.1`). A version tag is never moved or reused, so
+`1.2.0` always means the same image.
 
 ## Testing this repo
 

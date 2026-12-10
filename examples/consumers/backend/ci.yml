@@ -1,13 +1,16 @@
 # Copy to a Backend repo (NestJS, one service per repo) as .github/workflows/ci.yml.
-# Pull request: lint, test, build. Push to dev: deploy to staging.
-# Push to main: deploy to production (waits for approval). Branch rules: require "ci-ok".
+# Pull request: lint, test, build. Push to dev: image :<sha>, deploy to staging.
+# Release tag vX.Y.Z on main: image :X.Y.Z, deploy to production (waits for approval).
+# The merge into main itself deploys nothing; tagging it (GitHub Release) is the release.
+# Branch rules: require "ci-ok". Tag ruleset: only maintainers may create v* tags, nobody may move them.
 name: ci
 
 on:
   pull_request:
     branches: [dev, main]
   push:
-    branches: [dev, main]
+    branches: [dev]
+    tags: ["v*.*.*"]
 
 permissions: {}
 
@@ -18,7 +21,7 @@ concurrency:
 jobs:
   ci:
     if: github.event_name == 'pull_request'
-    uses: Voidmails/ci-blueprints/.github/workflows/node-ci.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/node-ci.yml@v2
     permissions:
       contents: read
     with:
@@ -40,7 +43,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v2
     permissions:
       contents: read
       packages: write
@@ -49,12 +52,12 @@ jobs:
 
   deploy:
     needs: publish
-    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v2
     permissions:
       contents: read
     with:
       service: backend
-      environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      environment: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
       image-tag: ${{ needs.publish.outputs.image-tag }}
     secrets:
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
