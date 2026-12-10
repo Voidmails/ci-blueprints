@@ -167,6 +167,11 @@ services:
     image: ghcr.io/voidmails/mailserver:${MAILSERVER_TAG:-unset}
     profiles: [mail]
     hostname: mail.${BASE_DOMAIN}
+    # A full mail system: Postfix needs its setgid helpers (blocked by no-new-privileges), and
+    # Fail2Ban (ENABLE_FAIL2BAN=1) needs NET_ADMIN to ban IPs with nftables.
+    security_opt: []
+    cap_add:
+      - NET_ADMIN
     ports:
       - "25:25"
       - "465:465"

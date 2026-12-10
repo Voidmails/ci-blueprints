@@ -351,6 +351,38 @@ blueprints. It runs in production only.
 - **TLS**: Traefik obtains the certificate for `mail.example.com` (the `mail-certificate` router
   in `traefik/dynamic.yml` exists for that reason). The mailserver reads it read-only from
   Traefik's `acme.json` (`SSL_TYPE=letsencrypt`) and picks up renewals by itself.
+
+### First start of the mailserver
+
+docker-mailserver shuts down after two minutes if no mailbox exists, which would fail the first
+deploy. So create the first mailbox and the standard aliases **before** the first release, with
+the upstream image (as root, it writes to `mail/config/`; you are asked for the password):
+
+```bash
+cd /opt/voidmails
+install -d -m 755 mail mail/data mail/state mail/logs mail/config
+IMG=ghcr.io/docker-mailserver/docker-mailserver:17.0
+docker run --rm -it -v /opt/voidmails/mail/config:/tmp/docker-mailserver "$IMG" setup email add postmaster@example.com
+docker run --rm -v /opt/voidmails/mail/config:/tmp/docker-mailserver "$IMG" setup alias add dmarc@example.com postmaster@example.com
+docker run --rm -v /opt/voidmails/mail/config:/tmp/docker-mailserver "$IMG" setup alias add abuse@example.com postmaster@example.com
+```
+
+Check that Traefik already holds the certificate (prints a number above 0, never the key itself):
+
+```bash
+docker exec voidmails-production-traefik-1 grep -c 'mail.example.com' /letsencrypt/acme.json
+```
+
+Then release the mailserver repo (`vX.Y.Z` tag, approve the deploy). Once it is healthy, generate
+the DKIM key and publish the printed value as `TXT mail._domainkey`:
+
+```bash
+docker exec -it voidmails-production-mailserver-1 setup config dkim domain example.com
+runuser -u deploy -- docker compose -p voidmails-production --env-file production.env restart mailserver
+```
+
+More mailboxes later: `docker exec -it voidmails-production-mailserver-1 setup email add name@example.com`.
+Mailboxes and passwords live only in `mail/config/` on the server (back it up), never in git.
 - **Consider a separate server for mail.** Mail IP reputation is fragile, and you don't want a web
   incident or a blocklisting to affect the other. Mailbox data needs stricter backups. ClamAV and
   Rspamd need several GB of RAM. Mail ports and maintenance windows also differ. Moving it later
