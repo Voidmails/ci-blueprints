@@ -132,8 +132,8 @@ What happens next:
    catches an accidentally committed plaintext file before it is merged. If that happened, treat
    the values as leaked and change them.
 2. A merge into `dev` deploys `deploy/staging/` to staging. A merge into `main` deploys
-   `deploy/production/` to production, after a reviewer approves it. Each deploy sends that
-   commit's folder to the server.
+   nothing; the next release tag `vX.Y.Z` on `main` deploys `deploy/production/` to production,
+   after a reviewer approves it. Each deploy sends that commit's folder to the server.
 3. If the new config breaks the app (for example a secret is missing, so `/health` fails), the
    server rolls back to the previous image **and** the previous config, and the deploy turns red.
 
