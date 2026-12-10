@@ -16,7 +16,7 @@ Regeln für das Team gelten. Wie der Code danach auf die Server kommt, beschreib
 | Team | kleines Team, mehrere Personen arbeiten gleichzeitig am selben Repository |
 | Plattform | GitHub (Repositories, Pull Requests, GitHub Actions), Images in der GitHub Container Registry (GHCR) |
 | Umgebungen | `staging` (Test) und `production` auf einem Hetzner-Server |
-| Pipeline | zentral im Repository `ci-blueprints`, von allen Projekten mit `@v1` eingebunden |
+| Pipeline | zentral im Repository `ci-blueprints`, von allen Projekten mit `@v2` eingebunden |
 
 ## 2. Anforderungen an die Integrationspraktik
 
@@ -51,7 +51,8 @@ ermöglichen (K5). Jenkins bräuchte einen eigenen Server, GitLab CI einen Umzug
 > **Voidmails integriert kontinuierlich über kurzlebige Feature-Branches und Pull Requests in
 > `dev`.** Jeder Pull Request wird automatisch gebaut und getestet. Gemergt wird erst, wenn die
 > Prüfung `ci-ok` grün ist und eine zweite Person den PR freigegeben hat. `main` enthält nur
-> Stände, die vorher über `dev` auf Staging liefen.
+> Stände, die vorher über `dev` auf Staging liefen. Eine Version für die Produktion entsteht erst
+> durch ein Release-Tag `vX.Y.Z` auf `main`.
 
 **Begründung pro Kriterium**
 
@@ -74,7 +75,8 @@ flowchart LR
     B -->|"grün (ci-ok) + Freigabe"| C["dev"]
     C -->|automatisch| S[("Staging")]
     C -->|"Pull Request dev → main<br/>(CI-Prüfung + Review)"| D["main"]
-    D -->|"nach Freigabe"| P[("Produktion")]
+    D -->|"Release-Tag vX.Y.Z"| R["Release"]
+    R -->|"nach Freigabe"| P[("Produktion")]
 ```
 
 1. **Branch erstellen** von `dev`, z. B. `feature/login-rate-limit` oder `fix/cors-header`.
@@ -84,7 +86,9 @@ flowchart LR
 5. **Merge**, sobald `ci-ok` grün ist und das Review freigegeben ist. Der Branch wird gelöscht.
    Der Merge löst automatisch das Deployment auf Staging aus.
 6. **Release**: Ist Staging in Ordnung, wird ein Pull Request `dev` → `main` geöffnet. Er
-   durchläuft dieselbe CI und wird nach dem Merge für die Produktion freigegeben.
+   durchläuft dieselbe CI. Der Merge selbst liefert noch nichts aus: Erst ein Release mit dem Tag
+   `vX.Y.Z` auf `main` (GitHub Release) startet das Produktions-Deployment, das noch freigegeben
+   werden muss.
 
 ## 6. Qualitätstore (Quality Gates)
 
@@ -115,7 +119,7 @@ geändert wurde) blockieren den Merge nicht.
 | CI für Node-Projekte | `.github/workflows/node-ci.yml` | Install, Lint, Test, Build |
 | CI für Flutter | `.github/workflows/flutter-ci.yml` | Format, Analyze, Test, Web-Build |
 | Image bauen | `.github/workflows/docker-publish.yml` | Docker-Build mit Cache; nach dem Merge Push nach GHCR (beim Mailserver im PR auch als Prüfung) |
-| Projekt-Workflow | `examples/consumers/*/ci.yml` | Vorlage pro Projekt; ruft die Bausteine mit `@v1` auf |
+| Projekt-Workflow | `examples/consumers/*/ci.yml` | Vorlage pro Projekt; ruft die Bausteine mit `@v2` auf |
 | Selbsttest | `.github/workflows/test-templates.yml` | prüft die Bausteine selbst bei jeder Änderung an `ci-blueprints` |
 | Updates | `.github/dependabot.yml` | wöchentliche Updates der verwendeten Actions |
 
@@ -126,8 +130,8 @@ Weitere Punkte der Umsetzung:
   `.sops.yaml` prüfen beide Teile.
 - **Abbruch veralteter Läufe:** Ein neuer Push auf denselben PR bricht den laufenden CI-Lauf ab
   (`concurrency` mit `cancel-in-progress`).
-- **Versionierte Pipeline:** Die Projekte verwenden `@v1`. Nicht brechende Verbesserungen werden
-  als neue Version getaggt und `v1` nachgeführt; brechende Änderungen bekommen `v2`. So
+- **Versionierte Pipeline:** Die Projekte verwenden `@v2`. Nicht brechende Verbesserungen werden
+  als neue Version getaggt und `v2` nachgeführt; brechende Änderungen bekommen `v3`. So
   verändert eine Anpassung an der Pipeline kein Projekt ungeplant.
 - **Minimale Rechte:** Jeder Job erhält nur die nötigen Berechtigungen (`contents: read`,
   `packages: write` nur beim Image-Build).
@@ -141,6 +145,8 @@ Weitere Punkte der Umsetzung:
 5. Eine rote CI auf `dev` oder `main` hat Vorrang vor neuer Arbeit.
 6. Neue Funktionen bringen Tests mit; ein Fix bringt einen Test mit, der den Fehler zeigt.
 7. Secrets nur mit `sops` bearbeiten (siehe [secrets.md](secrets.md)), nie im Klartext committen.
+8. Releases nur über ein neues Tag `vX.Y.Z` auf `main`; ein Tag wird nie verschoben oder
+   wiederverwendet.
 
 ## 9. Grenzen und Ausblick
 

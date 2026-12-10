@@ -59,8 +59,9 @@ beschreibt [Integrationspraktik](integrationspraktik.md).
 ## 4. Entscheid
 
 > **Staging wird kontinuierlich deployed (Continuous Deployment), Produktion kontinuierlich
-> ausgeliefert mit manueller Freigabe (Continuous Delivery).** Die CI liefert per SSH an den
-> Server. Jeder Dienst wird einzeln ersetzt (Recreate). Danach wird auf seinen Health-Check
+> ausgeliefert mit manueller Freigabe (Continuous Delivery):** Jeder Merge in `dev` geht auf
+> Staging, jedes Release-Tag `vX.Y.Z` auf `main` nach Freigabe in die Produktion. Die CI liefert
+> per SSH an den Server. Jeder Dienst wird einzeln ersetzt (Recreate). Danach wird auf seinen Health-Check
 > gewartet; schlägt er fehl, werden Image **und** Konfiguration automatisch auf die vorherige
 > Version zurückgesetzt.
 
@@ -68,8 +69,8 @@ beschreibt [Integrationspraktik](integrationspraktik.md).
 
 | Kriterium | So wird es erfüllt |
 |---|---|
-| D1 automatisch | Merge in `dev` bzw. `main` löst Build und Deployment aus; auf dem Server läuft nur `deploy.sh` |
-| D2 reproduzierbar | jedes Image trägt den Commit-SHA als Tag (unveränderlich); dieselbe Version lässt sich jederzeit erneut ausliefern |
+| D1 automatisch | ein Merge in `dev` bzw. ein Release-Tag auf `main` löst Build und Deployment aus; auf dem Server läuft nur `deploy.sh` |
+| D2 reproduzierbar | jedes Image trägt einen unveränderlichen Tag: den Commit-SHA (Staging) bzw. die Version `X.Y.Z` (Produktion); dieselbe Version lässt sich jederzeit erneut ausliefern |
 | D3 Rollback | automatisch bei fehlgeschlagenem Health-Check; manuell durch erneutes Ausführen eines älteren Deploy-Jobs |
 | D4 Freigabe | GitHub-Environment `production` mit Pflicht-Reviewern; `staging` ohne Freigabe |
 | D5 nur ein Dienst | `docker compose up --no-deps <dienst>`; die anderen Container bleiben unberührt |
@@ -89,13 +90,13 @@ sequenceDiagram
     participant GH as GitHub Actions
     participant Reg as GHCR
     participant S as Server (deploy.sh)
-    Dev->>GH: Merge in dev (bzw. main)
+    Dev->>GH: Merge in dev (bzw. Release-Tag vX.Y.Z auf main)
     GH->>GH: Docker-Image bauen
-    GH->>Reg: Push ghcr.io/voidmails/backend:commit-sha
+    GH->>Reg: Push ghcr.io/voidmails/backend:SHA (Produktion: X.Y.Z)
     Note over GH: Produktion: wartet auf Freigabe
-    GH->>S: SSH (fester Host-Key): deploy.sh backend SHA staging + Konfiguration (verschlüsselt)
+    GH->>S: SSH (fester Host-Key): deploy.sh backend Tag Umgebung + Konfiguration (verschlüsselt)
     S->>S: secrets.yaml entschlüsseln, Konfiguration schreiben
-    S->>Reg: Image mit diesem SHA holen
+    S->>Reg: Image mit diesem Tag holen
     S->>S: Container ersetzen, auf Health-Check warten (max. 180 s)
     alt gesund
         S-->>GH: OK, Deploy-Job grün
@@ -108,22 +109,28 @@ sequenceDiagram
 | Auslöser | Ziel | Freigabe |
 |---|---|---|
 | Merge in `dev` | `staging` | keine, läuft sofort |
-| Merge in `main` | `production` | Freigabe durch eine berechtigte Person im laufenden Workflow |
+| Merge in `main` | – | kein Deployment; `main` ist der freigegebene Stand für das nächste Release |
+| Release-Tag `vX.Y.Z` auf `main` (GitHub Release) | `production` | Freigabe durch eine berechtigte Person im laufenden Workflow |
 | Pull Request | – | kein Deployment, nur CI |
 
 Die Regeln sind in GitHub hinterlegt: Das Environment `staging` erlaubt nur den Branch `dev`, das
-Environment `production` nur `main` und verlangt Reviewer.
+Environment `production` nur Tags `v*.*.*` und verlangt Reviewer. Ein Tag-Ruleset legt fest, dass
+nur Maintainer `v*`-Tags erstellen und niemand sie verschieben oder löschen darf.
 
 ## 6. Bausteine im Detail
 
 ### 6.1 Artefakte und Versionierung
 
-- Jeder Build erzeugt `ghcr.io/voidmails/<dienst>:<voller Commit-SHA>`. Dieser Tag wird nie
-  überschrieben; damit ist jederzeit klar, welcher Code läuft.
-- Zusätzlich zeigt `latest` auf den neuesten Build von `main`. Deployments verwenden immer den
-  SHA, nie `latest`.
-- Für die Produktion wird aus dem Merge-Commit auf `main` ein eigenes Image gebaut. Es enthält
-  denselben Code, der auf Staging getestet wurde.
+- Jeder Build erzeugt `ghcr.io/voidmails/<dienst>:<voller Commit-SHA>`. Staging wird mit diesem
+  Tag deployed.
+- Ein Release-Tag `vX.Y.Z` erzeugt zusätzlich `ghcr.io/voidmails/<dienst>:X.Y.Z` (gleicher
+  Digest). Die Produktion wird immer mit dieser Version deployed; sie muss mit der Version in
+  `package.json` bzw. `pubspec.yaml` übereinstimmen.
+- Es gibt kein `latest`: Jedes Deployment und jedes Rollback nennt einen genauen, unveränderlichen
+  Tag. Ein Versions-Tag wird nie verschoben oder wiederverwendet, `1.2.0` bedeutet also immer
+  dasselbe Image.
+- Die Versionierung der Images und Releases ist in der Dokumentation zu HZ3 (Artefakte verwalten
+  und versionieren) genauer beschrieben.
 
 ### 6.2 Auf dem Server: `servers/deploy.sh`
 
@@ -173,7 +180,7 @@ automatisch eingebunden, ohne Neustart von Traefik.
 - Der Host-Key des Servers ist als Secret hinterlegt; die CI verbindet sich nur mit genau diesem
   Server.
 - Die Deploy-Secrets liegen in GitHub-Environments und stehen nur dem Deploy-Job des erlaubten
-  Branches zur Verfügung.
+  Branches (`dev`) bzw. der erlaubten Release-Tags (`v*.*.*`) zur Verfügung.
 - Die Workflows erhalten nur minimale Rechte, gleichzeitige Deployments desselben Dienstes sind
   ausgeschlossen (`concurrency`).
 
@@ -182,16 +189,16 @@ automatisch eingebunden, ohne Neustart von Traefik.
 | Fall | Vorgehen |
 |---|---|
 | Neue Version startet nicht oder ist nicht gesund | **automatisch**: `deploy.sh` stellt die vorherige Version und Konfiguration wieder her, der Deploy-Job wird rot |
-| Fehler wird erst später bemerkt | in GitHub den Workflow-Lauf der letzten guten Version öffnen und den Deploy-Job erneut ausführen (*Re-run*); er verwendet das damalige Image und die damalige Konfiguration |
-| GitHub nicht erreichbar | auf dem Server `./deploy.sh <dienst> <älterer-sha> <umgebung>`; die SHAs stehen in `deploy-history.log` |
+| Fehler wird erst später bemerkt | in GitHub den Workflow-Lauf der letzten guten Version öffnen (Produktion: Release-Tag, Staging: Commit auf `dev`) und den Deploy-Job erneut ausführen (*Re-run*); er verwendet das damalige Image und die damalige Konfiguration |
+| GitHub nicht erreichbar | auf dem Server `./deploy.sh <dienst> <version-oder-sha> <umgebung>`, z. B. `./deploy.sh backend 1.1.0 production`; frühere Tags stehen in `deploy-history.log` |
 
-Danach wird der fehlerhafte Commit auf `dev`/`main` rückgängig gemacht (Revert), damit das nächste
-Deployment ihn nicht erneut ausliefert.
+Danach wird der Fehler vorwärts korrigiert: Fix über `dev` nach `main` und ein Patch-Release
+(z. B. `v1.2.1`). Die fehlerhafte Version wird nicht überschrieben.
 
 ## 8. Nachvollziehbarkeit
 
 - **GitHub:** jeder Workflow-Lauf mit Commit, Image-Tag, Freigabe (wer, wann) und Log; die
-  Environment-Ansicht zeigt den aktuellen Stand je Umgebung.
+  Environment-Ansicht zeigt den aktuellen Stand je Umgebung; die Releases listen alle Versionen.
 - **Server:** `deploy-history.log` mit Zeitpunkt, Umgebung, Dienst, Tag und Ergebnis
   (`ok`, `rolled-back-to:<sha>`, `pull-failed`, …).
 - **Selbsttest:** `test-templates.yml` prüft `deploy.sh` (inkl. Rollback und Secrets) sowie das
