@@ -36,6 +36,8 @@ each built and deployed only when its folder changed).
 | `servers/check-server.sh` | Read-only check of a server against `SETUP.md` (PASS / WARN / FAIL) |
 | `examples/sops/.sops.yaml` | Template for the service repos: who can decrypt `deploy/*/secrets.yaml` |
 | [`docs/secrets.md`](docs/secrets.md) | Developer guide: install sops/age, edit config and secrets, add/remove developers |
+| [`docs/integrationspraktik.md`](docs/integrationspraktik.md) | Integration practice (German): branching, CI quality gates, team rules |
+| [`docs/deployment-praktik.md`](docs/deployment-praktik.md) | Deployment practice (German): strategy, environments, rollback |
 
 ## Blueprints
 
