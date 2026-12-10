@@ -37,7 +37,9 @@ jobs:
         run: yamllint --strict .
 
       - name: shellcheck
-        run: shellcheck servers/deploy.sh servers/check-server.sh examples/deploy-test/run-tests.sh examples/edge-test/run-tests.sh
+        run: >-
+          shellcheck servers/deploy.sh servers/check-server.sh examples/deploy-test/run-tests.sh
+          examples/edge-test/run-tests.sh examples/release-test/run-tests.sh
 
       - name: docker compose config
         working-directory: servers
@@ -119,6 +121,19 @@ jobs:
           python3 -c 'import yaml' || sudo apt-get install -y python3-yaml
 
       - run: examples/deploy-test/run-tests.sh
+
+  release:
+    name: release tag checks (docker-publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -c 'import yaml' || sudo apt-get install -y python3-yaml
+      - run: examples/release-test/run-tests.sh
 
   edge:
     name: Traefik routing end-to-end

@@ -33,6 +33,7 @@ each built and deployed only when its folder changed).
 | `examples/node-backend`, `static-web`, `flutter-web` | Tiny sample projects; their `Dockerfile`s are the templates for the real repos |
 | `examples/deploy-test/` | End-to-end test of `deploy.sh`, including rollback and SOPS config |
 | `examples/edge-test/` | End-to-end test of Traefik routing with both environments |
+| `examples/release-test/` | Tests of the release-tag checks in `docker-publish.yml` |
 | `servers/check-server.sh` | Read-only check of a server against `SETUP.md` (PASS / WARN / FAIL) |
 | `examples/sops/.sops.yaml` | Template for the service repos: who can decrypt `deploy/*/secrets.yaml` |
 | [`docs/secrets.md`](docs/secrets.md) | Developer guide: install sops/age, edit config and secrets, add/remove developers |
@@ -282,6 +283,9 @@ Then fix forward with a patch release (`v1.2.1`). A version tag is never moved o
 
 - **lint**: `actionlint` (workflows and consumer examples), `yamllint --strict`, `shellcheck`,
   `docker compose config` for both environments.
+- **Release tag checks** (`examples/release-test/run-tests.sh`): a valid `vX.Y.Z` on `main` gives
+  image tag `X.Y.Z`; malformed tags, tags off `main` and versions that differ from `package.json` /
+  `pubspec.yaml` are rejected; branch builds keep the SHA.
 - **Traefik end-to-end** (`examples/edge-test/run-tests.sh`): Traefik, the socket proxy and the
   sample apps for both environments; routing, redirects, staging headers, `config.json`, and that the
   socket proxy is read-only.

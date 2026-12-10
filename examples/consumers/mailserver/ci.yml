@@ -1,13 +1,14 @@
 # Copy to the Mailserver repo (Dockerfile FROM docker-mailserver) as .github/workflows/ci.yml.
-# Pull request: verify the image builds. Push to main: deploy to production only
-# (port 25 can be bound once per IP, so there is no staging mailserver). Branch rules: require "ci-ok".
+# Pull request: verify the image builds. Release tag vX.Y.Z on main: image :X.Y.Z, deploy to
+# production only (port 25 can be bound once per IP, so there is no staging mailserver).
+# The merge into main deploys nothing. Branch rules: require "ci-ok". Tag ruleset as for the apps.
 name: ci
 
 on:
   pull_request:
     branches: [dev, main]
   push:
-    branches: [main]
+    tags: ["v*.*.*"]
 
 permissions: {}
 
@@ -18,7 +19,7 @@ concurrency:
 jobs:
   ci:
     if: github.event_name == 'pull_request'
-    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v2
     permissions:
       contents: read
       packages: write
@@ -41,7 +42,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v2
     permissions:
       contents: read
       packages: write
@@ -50,7 +51,7 @@ jobs:
 
   deploy:
     needs: publish
-    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v2
     permissions:
       contents: read
     with:

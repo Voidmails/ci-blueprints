@@ -1,16 +1,18 @@
 # Copy to a repo with two services as .github/workflows/ci.yml:
 #   backend/   NestJS  (backend/deploy/<env>/values.yaml + secrets.yaml)
 #   frontend/  Flutter (frontend/deploy/<env>/values.yaml, public)
-# Only the parts that changed are tested, built and deployed.
-# Pull request: CI. Push to dev: deploy to staging. Push to main: deploy to production (approval).
-# Branch rules: require the status check "ci-ok".
+# Pull request: CI. Push to dev: changed parts get image :<sha> and deploy to staging.
+# Release tag vX.Y.Z on main: both services get image :X.Y.Z and deploy to production (approval);
+# backend/package.json and frontend/pubspec.yaml must carry that version. The merge into main
+# deploys nothing. Branch rules: require "ci-ok". Tag ruleset: only maintainers create v* tags.
 name: ci
 
 on:
   pull_request:
     branches: [dev, main]
   push:
-    branches: [dev, main]
+    branches: [dev]
+    tags: ["v*.*.*"]
 
 permissions: {}
 
@@ -49,7 +51,7 @@ jobs:
   backend-ci:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.backend == 'true'
-    uses: Voidmails/ci-blueprints/.github/workflows/node-ci.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/node-ci.yml@v2
     permissions:
       contents: read
     with:
@@ -60,7 +62,7 @@ jobs:
   frontend-ci:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true'
-    uses: Voidmails/ci-blueprints/.github/workflows/flutter-ci.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/flutter-ci.yml@v2
     permissions:
       contents: read
     with:
@@ -83,7 +85,7 @@ jobs:
   backend-publish:
     needs: changes
     if: github.event_name == 'push' && needs.changes.outputs.backend == 'true'
-    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v2
     permissions:
       contents: read
       packages: write
@@ -94,7 +96,7 @@ jobs:
   frontend-publish:
     needs: changes
     if: github.event_name == 'push' && needs.changes.outputs.frontend == 'true'
-    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/docker-publish.yml@v2
     permissions:
       contents: read
       packages: write
@@ -104,12 +106,12 @@ jobs:
 
   backend-deploy:
     needs: backend-publish
-    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v2
     permissions:
       contents: read
     with:
       service: backend
-      environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      environment: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
       config-dir: backend/deploy
       image-tag: ${{ needs.backend-publish.outputs.image-tag }}
     secrets: &deploy-secrets
@@ -120,12 +122,12 @@ jobs:
 
   frontend-deploy:
     needs: frontend-publish
-    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v1
+    uses: Voidmails/ci-blueprints/.github/workflows/deploy.yml@v2
     permissions:
       contents: read
     with:
       service: frontend
-      environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      environment: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
       config-dir: frontend/deploy
       config-format: json # values.yaml -> public /config.json, no secrets
       image-tag: ${{ needs.frontend-publish.outputs.image-tag }}

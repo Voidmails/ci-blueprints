@@ -1,7 +1,7 @@
 name: docker-publish
 
-# Reusable image build: buildx + GHA cache, pushes ghcr.io/<owner>/<image-name>:<commit-sha>
-# and :latest when running on the default branch.
+# Reusable image build: buildx + GHA cache, pushes ghcr.io/<owner>/<image-name>:<commit-sha>.
+# On a release tag vX.Y.Z it also pushes :X.Y.Z (same digest), after checking the tag. Never :latest.
 
 on:
   workflow_call:
@@ -11,7 +11,7 @@ on:
         type: string
         required: true
       context:
-        description: Docker build context.
+        description: Docker build context. Its package.json / pubspec.yaml version must match a release tag.
         type: string
         default: "."
       dockerfile:
@@ -29,6 +29,10 @@ on:
         description: Push to GHCR. Set false to only verify that the image builds (e.g. on pull requests).
         type: boolean
         default: true
+      release-branch:
+        description: A release tag must point to a commit on this branch.
+        type: string
+        default: main
       timeout-minutes:
         type: number
         default: 30
@@ -37,8 +41,11 @@ on:
         description: Image repository, e.g. ghcr.io/voidmails/backend
         value: ${{ jobs.build.outputs.image }}
       image-tag:
-        description: Immutable tag that was pushed (the full commit SHA).
+        description: Immutable tag to deploy, X.Y.Z on a release tag, otherwise the full commit SHA.
         value: ${{ jobs.build.outputs.image-tag }}
+      version:
+        description: X.Y.Z on a release tag, otherwise empty.
+        value: ${{ jobs.build.outputs.version }}
       digest:
         description: Image digest (sha256:...).
         value: ${{ jobs.build.outputs.digest }}
@@ -56,7 +63,8 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.name.outputs.image }}
-      image-tag: ${{ github.sha }}
+      image-tag: ${{ steps.release.outputs.image-tag }}
+      version: ${{ steps.release.outputs.version }}
       digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Validate inputs and compute image name
@@ -71,9 +79,11 @@ jobs:
           fi
           echo "image=ghcr.io/${OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
 
+      # Full history on release tags, to check that the tag is on the release branch.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
 
       - name: Check deploy secrets are encrypted
         working-directory: ${{ github.workspace }}
@@ -81,6 +91,47 @@ jobs:
           git ls-files -z ':(glob)**/deploy/*/secrets.yaml' | while IFS= read -r -d '' f; do
             grep -q '^sops:' "$f" || { echo "::error file=$f::$f is not encrypted with sops"; exit 1; }
           done
+
+      - name: Release version
+        id: release
+        working-directory: ${{ github.workspace }}
+        env:
+          CONTEXT: ${{ inputs.context }}
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            echo "Not a release tag: the image is tagged with the commit SHA only."
+            { echo "version="; echo "image-tag=$GITHUB_SHA"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            fail "release tag '$tag' is not a plain vMAJOR.MINOR.PATCH (e.g. v1.2.0)"
+          version="${tag#v}"
+
+          git rev-parse --verify -q "origin/$RELEASE_BRANCH" >/dev/null ||
+            fail "release branch '$RELEASE_BRANCH' not found"
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_BRANCH" ||
+            fail "tag $tag points to $GITHUB_SHA, which is not on '$RELEASE_BRANCH'. Tag a commit on '$RELEASE_BRANCH'."
+
+          checked=""
+          if [[ -f "$CONTEXT/package.json" ]]; then
+            pkg="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version", ""))' "$CONTEXT/package.json")"
+            [[ "$pkg" == "$version" ]] ||
+              fail "tag $tag does not match version '$pkg' in $CONTEXT/package.json. Set it to $version first."
+            checked="$CONTEXT/package.json"
+          fi
+          if [[ -f "$CONTEXT/pubspec.yaml" ]]; then
+            pub="$(sed -n 's/^version:[[:space:]]*//p' "$CONTEXT/pubspec.yaml" | head -n1 | tr -d "\"' \r")"
+            [[ "${pub%%+*}" == "$version" ]] ||
+              fail "tag $tag does not match version '$pub' in $CONTEXT/pubspec.yaml. Set it to $version (+build) first."
+            checked="${checked:+$checked, }$CONTEXT/pubspec.yaml"
+          fi
+
+          echo "Release $version (checked: ${checked:-no version file in $CONTEXT})."
+          { echo "version=$version"; echo "image-tag=$version"; } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -97,9 +148,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ steps.name.outputs.image }}
+          flavor: latest=false
           tags: |
             type=raw,value=${{ github.sha }}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.release.outputs.version }},enable=${{ steps.release.outputs.version != '' }}
 
       - name: Build and push
         id: build
@@ -118,13 +170,13 @@ jobs:
       - name: Summary
         env:
           IMAGE: ${{ steps.name.outputs.image }}
-          TAG: ${{ github.sha }}
+          TAGS: ${{ steps.meta.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
           PUSHED: ${{ inputs.push }}
         run: |
           {
             echo "### Image ${IMAGE}"
-            echo "- tag: \`${TAG}\`"
+            echo "- tags: \`$(tr '\n' ' ' <<<"$TAGS")\`"
             echo "- digest: \`${DIGEST}\`"
             echo "- pushed: ${PUSHED}"
           } >> "$GITHUB_STEP_SUMMARY"
