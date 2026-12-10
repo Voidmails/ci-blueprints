@@ -160,8 +160,9 @@ services:
 
   # Image built by the mailserver repo (a thin layer on docker-mailserver). Production only:
   # port 25 can only be bound once per IP. Mail data and config live in ./mail on the server.
-  # TLS: Traefik obtains mail.<BASE_DOMAIN> (traefik/dynamic.yml); docker-mailserver reads it
-  # from Traefik's acme.json and picks up renewals by itself.
+  # TLS: Traefik obtains mail.<BASE_DOMAIN> (traefik/dynamic.yml). Its store is mounted read-only
+  # at /traefik-acme; the mailserver image links /etc/letsencrypt/acme.json to it, because
+  # docker-mailserver extracts the certificate into /etc/letsencrypt/live (must stay writable).
   mailserver:
     <<: *service
     image: ghcr.io/voidmails/mailserver:${MAILSERVER_TAG:-unset}
@@ -189,7 +190,7 @@ services:
       - ./mail/state:/var/mail-state
       - ./mail/logs:/var/log/mail
       - ./mail/config:/tmp/docker-mailserver
-      - traefik_acme:/etc/letsencrypt:ro
+      - traefik_acme:/traefik-acme:ro
       - /etc/localtime:/etc/localtime:ro
     stop_grace_period: 1m
     healthcheck:

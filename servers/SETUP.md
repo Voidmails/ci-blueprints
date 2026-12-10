@@ -349,8 +349,9 @@ blueprints. It runs in production only.
   - `TXT _dmarc.example.com "v=DMARC1; p=none; rua=mailto:dmarc@example.com"`. Move to
     `p=quarantine`/`reject` once the reports look clean.
 - **TLS**: Traefik obtains the certificate for `mail.example.com` (the `mail-certificate` router
-  in `traefik/dynamic.yml` exists for that reason). The mailserver reads it read-only from
-  Traefik's `acme.json` (`SSL_TYPE=letsencrypt`) and picks up renewals by itself.
+  in `traefik/dynamic.yml` exists for that reason). Traefik's store is mounted read-only at
+  `/traefik-acme`; the mailserver image links `/etc/letsencrypt/acme.json` to it
+  (`SSL_TYPE=letsencrypt`), extracts the certificate and picks up renewals by itself.
 
 ### First start of the mailserver
 
